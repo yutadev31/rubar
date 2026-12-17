@@ -338,6 +338,10 @@ impl Shell for App {
                 );
                 self.revision = self.revision.wrapping_add(1);
             }
+            // shell-surface exits its Wayland loop when any layer surface closes.
+            InputEvent::CloseRequested if self.x11_width.is_none() => {
+                self.restart_backend = true;
+            }
             _ => {}
         }
     }
@@ -502,6 +506,20 @@ mod tests {
 
     fn widget_ptr(widget: &dyn crate::widget::Widget) -> *const () {
         std::ptr::from_ref::<dyn crate::widget::Widget>(widget).cast::<()>()
+    }
+
+    #[test]
+    fn close_request_restarts_only_the_wayland_backend() {
+        let mut app = App::new(&Config::default()).unwrap();
+        let surface = SurfaceId(0);
+
+        app.handle_event(surface, InputEvent::CloseRequested);
+        assert!(app.should_close());
+
+        app.restart_backend = false;
+        app.x11_width = Some(1920);
+        app.handle_event(surface, InputEvent::CloseRequested);
+        assert!(!app.should_close());
     }
 
     #[test]
