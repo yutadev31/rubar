@@ -1,8 +1,10 @@
 use std::{
     collections::HashSet,
-    io::{BufRead, BufReader, Read, Write},
+    ffi::OsStr,
+    fs,
+    io::{BufRead, BufReader, ErrorKind, Read, Write},
     net::Shutdown,
-    os::unix::net::UnixStream,
+    os::unix::{fs::FileTypeExt, net::UnixStream},
     path::{Path, PathBuf},
     sync::{Arc, RwLock},
     thread,
@@ -175,9 +177,84 @@ fn send_command(socket: &Path, command: &str) -> Result<String, String> {
 fn hyprland_socket_dir() -> Result<PathBuf, String> {
     let runtime_dir = std::env::var_os("XDG_RUNTIME_DIR")
         .ok_or_else(|| "XDG_RUNTIME_DIR is not set".to_string())?;
-    let instance = std::env::var_os("HYPRLAND_INSTANCE_SIGNATURE")
-        .ok_or_else(|| "HYPRLAND_INSTANCE_SIGNATURE is not set".to_string())?;
-    Ok(PathBuf::from(runtime_dir).join("hypr").join(instance))
+    let root = PathBuf::from(runtime_dir).join("hypr");
+    let instance = std::env::var_os("HYPRLAND_INSTANCE_SIGNATURE");
+    let display = std::env::var_os("WAYLAND_DISPLAY");
+
+    resolve_socket_dir(&root, instance.as_deref(), display.as_deref())
+}
+
+fn resolve_socket_dir(
+    root: &Path,
+    instance: Option<&OsStr>,
+    display: Option<&OsStr>,
+) -> Result<PathBuf, String> {
+    let original_error = match instance {
+        Some(instance) => {
+            let dir = root.join(instance);
+            let socket = dir.join(".socket.sock");
+            match fs::metadata(&socket) {
+                Ok(metadata) if metadata.file_type().is_socket() => return Ok(dir),
+                Ok(_) => format!("{} is not a socket", socket.display()),
+                Err(error) => format!("could not access {}: {error}", socket.display()),
+            }
+        }
+        None => "HYPRLAND_INSTANCE_SIGNATURE is not set".to_string(),
+    };
+    let display = display.ok_or_else(|| format!("{original_error}; WAYLAND_DISPLAY is not set"))?;
+    let entries = fs::read_dir(root).map_err(|error| {
+        format!(
+            "{original_error}; could not list {}: {error}",
+            root.display()
+        )
+    })?;
+    let mut matching_dir = None;
+
+    for entry in entries {
+        let dir = entry
+            .map_err(|error| {
+                format!("{original_error}; could not read Hyprland directory entry: {error}")
+            })?
+            .path();
+        let lock = dir.join("hyprland.lock");
+        // Hyprland writes its PID and Wayland socket name on separate lines.
+        let contents = match fs::read_to_string(&lock) {
+            Ok(contents) => contents,
+            Err(error)
+                if matches!(error.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory) =>
+            {
+                continue;
+            }
+            Err(error) => {
+                tracing::debug!("rubar: could not read {}: {error}", lock.display());
+                continue;
+            }
+        };
+
+        if contents.lines().nth(1).map(OsStr::new) != Some(display) {
+            continue;
+        }
+
+        let socket = dir.join(".socket.sock");
+        match fs::metadata(&socket) {
+            Ok(metadata) if metadata.file_type().is_socket() => {}
+            Ok(_) => continue,
+            Err(error) => {
+                tracing::debug!("rubar: could not access {}: {error}", socket.display());
+                continue;
+            }
+        }
+
+        if matching_dir.replace(dir).is_some() {
+            return Err(format!(
+                "{original_error}; multiple Hyprland instances match WAYLAND_DISPLAY={display:?}"
+            ));
+        }
+    }
+
+    matching_dir.ok_or_else(|| {
+        format!("{original_error}; no Hyprland instance matches WAYLAND_DISPLAY={display:?}")
+    })
 }
 
 fn event_loop(
@@ -390,6 +467,8 @@ fn read_window_title(dir: &Path) -> Result<Option<String>, String> {
 mod tests {
     use std::{
         collections::HashSet,
+        ffi::OsStr,
+        fs,
         io::{Read, Write},
         os::unix::net::UnixListener,
         sync::{Arc, RwLock},
@@ -398,8 +477,39 @@ mod tests {
     };
 
     use super::{
-        HyprClient, HyprClientWorkspace, handle_event, urgent_workspace_ids, window_address,
+        HyprClient, HyprClientWorkspace, handle_event, resolve_socket_dir, urgent_workspace_ids,
+        window_address,
     };
+
+    #[test]
+    fn stale_instance_signature_resolves_to_current_wayland_display() {
+        let root = tempfile::tempdir().unwrap();
+        let stale = root.path().join("stale");
+        let current = root.path().join("current");
+        let other = root.path().join("other");
+
+        for (dir, lock) in [
+            (&stale, "100\nwayland-1\n"),
+            (&current, "101\nwayland-1\n"),
+            (&other, "102\nwayland-2\n"),
+        ] {
+            fs::create_dir(dir).unwrap();
+            fs::write(dir.join("hyprland.lock"), lock).unwrap();
+        }
+
+        let _current_socket = UnixListener::bind(current.join(".socket.sock")).unwrap();
+        let _other_socket = UnixListener::bind(other.join(".socket.sock")).unwrap();
+
+        assert_eq!(
+            resolve_socket_dir(
+                root.path(),
+                Some(OsStr::new("stale")),
+                Some(OsStr::new("wayland-1")),
+            )
+            .unwrap(),
+            current
+        );
+    }
 
     #[test]
     fn workspace_urgent_and_window_events_refresh_state_and_title() {

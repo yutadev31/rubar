@@ -121,8 +121,8 @@ pub struct ColorsConfig {
 impl Default for ColorsConfig {
     fn default() -> Self {
         Self {
-            bg: "#24283b".to_string(),
-            text: "#c0caf5".to_string(),
+            bg: "#12111A".to_string(),
+            text: "#E7E4F5".to_string(),
         }
     }
 }
@@ -230,14 +230,19 @@ pub struct WorkspaceConfig {
     pub persistent_workspaces: Vec<i64>,
 }
 
+impl WorkspaceConfig {
+    pub(crate) const DEFAULT_ACTIVE_COLOR: &str = "#A5B4FC";
+    pub(crate) const DEFAULT_URGENT_COLOR: &str = "#F38BA8";
+}
+
 impl Default for WorkspaceConfig {
     fn default() -> Self {
         Self {
             format: "{workspaces}".to_string(),
             padding: 10,
             spacing: 4,
-            active_color: "#7aa2f7".to_string(),
-            urgent_color: "#f7768e".to_string(),
+            active_color: Self::DEFAULT_ACTIVE_COLOR.to_string(),
+            urgent_color: Self::DEFAULT_URGENT_COLOR.to_string(),
             active_indicator_height: 2,
             active_indicator_position: "bottom".to_string(),
             persistent_workspaces: Vec::new(),
