@@ -66,9 +66,11 @@ font_size = 14
 widget_spacing = 12
 
 [style.colors]
-bg = "#24283b"
-text = "#c0caf5"
+bg = "#12111A"
+text = "#E7E4F5"
 ```
+
+The default colors for the bar and workspace indicators use the [Vesper palette](https://github.com/yutadev31/vesper.nvim).
 
 The `left`, `center`, and `right` arrays set the widgets and their order. All three arrays are empty by default, so add the widgets you want to display. Missing settings use built-in defaults. Changes to the configuration file are reloaded while the bar is running; if a reload fails, the current settings remain active.
 

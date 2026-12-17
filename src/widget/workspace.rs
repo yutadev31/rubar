@@ -55,19 +55,24 @@ impl Workspace {
             format: config.format.clone(),
             active_color: parse_rgba(&config.active_color).unwrap_or_else(|error| {
                 tracing::warn!(
-                    "rubar: invalid workspace active_color `{}`: {error}; using #0080ff",
-                    config.active_color
+                    "rubar: invalid workspace active_color `{}`: {error}; using {}",
+                    config.active_color,
+                    WorkspaceConfig::DEFAULT_ACTIVE_COLOR
                 );
-                [0, 128, 255, 255]
+
+                parse_rgba(WorkspaceConfig::DEFAULT_ACTIVE_COLOR)
+                    .expect("default workspace active color must be valid")
             }),
             active_indicator_height: config.active_indicator_height,
             urgent_color: parse_rgba(&config.urgent_color).unwrap_or_else(|error| {
                 tracing::warn!(
-                    "rubar: invalid workspace urgent_color `{}`: {error}; using #f7768e",
-                    config.urgent_color
+                    "rubar: invalid workspace urgent_color `{}`: {error}; using {}",
+                    config.urgent_color,
+                    WorkspaceConfig::DEFAULT_URGENT_COLOR
                 );
 
-                [247, 118, 142, 255]
+                parse_rgba(WorkspaceConfig::DEFAULT_URGENT_COLOR)
+                    .expect("default workspace urgent color must be valid")
             }),
             active_indicator_at_top: match config.active_indicator_position.as_str() {
                 "top" => true,
