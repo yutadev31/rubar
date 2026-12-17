@@ -255,8 +255,12 @@ pub fn load_file(path: &Path, target: u32, raster_size: RasterSize) -> Option<Ic
     match path.extension()?.to_str()? {
         "svg" => {
             let data = fs::read(path).ok()?;
-            let tree =
-                resvg::usvg::Tree::from_data(&data, &resvg::usvg::Options::default()).ok()?;
+            let tree = resvg::usvg::Tree::from_data(
+                &data,
+                &resvg::usvg::Options::default(),
+                &resvg::usvg::Resolvers::default(),
+            )
+            .ok()?;
             let mut pixmap = Pixmap::new(target, target)?;
             let size = tree.size();
             let scale = (target as f32 / size.width()).min(target as f32 / size.height());
