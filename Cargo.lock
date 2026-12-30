@@ -1269,6 +1269,7 @@ dependencies = [
  "dirs",
  "image",
  "libpulse-binding",
+ "nix",
  "resvg",
  "serde",
  "serde_json",
@@ -1280,6 +1281,7 @@ dependencies = [
  "tracing",
  "tracing-subscriber",
  "unicode-segmentation",
+ "wayland-client",
  "x11rb",
  "zbus",
 ]
