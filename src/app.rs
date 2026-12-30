@@ -7,6 +7,13 @@ use std::{
     time::{Duration, Instant},
 };
 
+use nix::poll::{PollFd, PollFlags, poll};
+use wayland_client::{
+    Dispatch, EventQueue, QueueHandle,
+    globals::{GlobalListContents, registry_queue_init},
+    protocol::wl_registry,
+};
+
 use shell_surface::{
     Anchors, Backend, InputEvent, MouseButton as SurfaceMouseButton, OutputSelection, Shell, Size,
     SurfaceConfig, SurfaceId,
@@ -23,7 +30,85 @@ use crate::{
     },
 };
 
+// shell-surface binds outputs once per run. Track registry changes independently
+// so a newly advertised output also gets a panel.
+struct Outputs {
+    queue: EventQueue<OutputState>,
+    state: OutputState,
+}
+
+#[derive(Default)]
+struct OutputState {
+    names: std::collections::HashSet<u32>,
+    changed: bool,
+}
+
+impl Dispatch<wl_registry::WlRegistry, GlobalListContents> for OutputState {
+    fn event(
+        state: &mut Self,
+        _: &wl_registry::WlRegistry,
+        event: wl_registry::Event,
+        _: &GlobalListContents,
+        _: &wayland_client::Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        state.changed |= match event {
+            wl_registry::Event::Global {
+                name, interface, ..
+            } if interface == "wl_output" => state.names.insert(name),
+            wl_registry::Event::GlobalRemove { name } => state.names.remove(&name),
+            _ => false,
+        };
+    }
+}
+
+impl Outputs {
+    fn connect() -> Result<Self, Box<dyn Error>> {
+        let connection = wayland_client::Connection::connect_to_env()?;
+        let (globals, queue) = registry_queue_init(&connection)?;
+        let names = globals.contents().with_list(|list| {
+            list.iter()
+                .filter(|global| global.interface == "wl_output")
+                .map(|global| global.name)
+                .collect()
+        });
+        Ok(Self {
+            queue,
+            state: OutputState {
+                names,
+                changed: false,
+            },
+        })
+    }
+
+    fn wait_for_output(&mut self) -> Result<(), Box<dyn Error>> {
+        self.queue.roundtrip(&mut self.state)?;
+        while self.state.names.is_empty() {
+            self.queue.blocking_dispatch(&mut self.state)?;
+        }
+        self.state.changed = false;
+        Ok(())
+    }
+
+    fn changed(&mut self) -> Result<bool, Box<dyn Error>> {
+        if let Some(guard) = self.queue.prepare_read() {
+            let mut fds = [PollFd::new(guard.connection_fd(), PollFlags::POLLIN)];
+            match poll(&mut fds, 0u16) {
+                Ok(0) | Err(nix::errno::Errno::EINTR) => {}
+                Ok(_) => {
+                    guard.read()?;
+                }
+                Err(error) => return Err(error.into()),
+            }
+        }
+        self.queue.dispatch_pending(&mut self.state)?;
+        Ok(self.state.changed)
+    }
+}
+
 pub struct App {
+    outputs: Option<Outputs>,
+    output_error: Option<Box<dyn Error>>,
     renderer: BarRenderer,
     widgets: WidgetGroups,
     ipc_client: Arc<dyn WmClient>,
@@ -75,12 +160,15 @@ impl App {
             active_config: config.clone(),
             dormant_trays: Vec::new(),
             x11_width: None,
+            outputs: None,
+            output_error: None,
         })
     }
 
     pub fn run(&mut self) -> Result<(), Box<dyn Error>> {
         let mut backend = if std::env::var_os("WAYLAND_DISPLAY").is_some() {
             tracing::debug!("starting Wayland backend");
+            self.outputs = Some(Outputs::connect()?);
             Box::new(shell_surface::backend::wayland::WaylandBackend) as Box<dyn Backend>
         } else {
             tracing::debug!("starting X11 backend");
@@ -96,7 +184,30 @@ impl App {
         };
 
         loop {
-            backend.run(self)?;
+            if let Some(outputs) = &mut self.outputs {
+                outputs.wait_for_output()?;
+            }
+
+            let result = backend.run(self);
+
+            if let Some(error) = self.output_error.take() {
+                return Err(error);
+            }
+
+            // An output can disappear between the registry check and backend startup.
+            if let Err(error) = result {
+                let Some(outputs) = &mut self.outputs else {
+                    return Err(error.into());
+                };
+
+                outputs.queue.roundtrip(&mut outputs.state)?;
+                if !outputs.state.changed {
+                    return Err(error.into());
+                }
+
+                tracing::warn!(%error, "Wayland backend failed during output change, retrying");
+                self.restart_backend = true;
+            }
 
             if !self.restart_backend {
                 return Ok(());
@@ -347,6 +458,16 @@ impl Shell for App {
     }
 
     fn take_redraw_request(&mut self) -> bool {
+        if let Some(outputs) = &mut self.outputs {
+            match outputs.changed() {
+                Ok(changed) => self.restart_backend |= changed,
+                Err(error) => {
+                    self.output_error = Some(error);
+                    self.restart_backend = true;
+                }
+            }
+        }
+
         self.poll_changes();
         let changed = self.announced_revision != self.revision;
         self.announced_revision = self.revision;
